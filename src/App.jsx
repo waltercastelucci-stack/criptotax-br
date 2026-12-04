@@ -281,22 +281,22 @@ export default function App() {
     reader.readAsDataURL(file);
   };
 
-  const extractWithGemini = async (mode) => {
+const extractWithGemini = async (mode) => {
     if (!apiKey) {
-      setAiError('Configure a variável VITE_GEMINI_API_KEY na Vercel ou no arquivo .env para usar a extração inteligente.');
+      setAiError('Chave VITE_GEMINI_API_KEY não encontrada no build. Faça um Redeploy na Vercel.');
       return;
     }
     setAiLoading(true);
     setAiError('');
     try {
-      const prompt = `Extraia todas as operações com Bitcoin (BTC) do conteúdo fornecido.
-Retorne APENAS um JSON válido no formato de array de objetos, sem markdown, onde cada objeto possui:
-- "date": string no formato "YYYY-MM-DD"
-- "type": "Compra", "Venda" ou "Transferência Cold Wallet"
-- "btc": número decimal com a quantidade de BTC
-- "totalBrl": número decimal com o valor total em Reais (BRL)
-- "feeBrl": número decimal com a taxa em Reais (0 se não houver)
-- "notes": string curta com corretora/descrição`;
+      const prompt = `Analise este comprovante, nota de corretagem ou extrato e extraia TODAS as operações com Bitcoin (BTC).
+Regras:
+- "date": data da operação no formato "YYYY-MM-DD" (se o ano não estiver claro, use 2026).
+- "type": deve ser exatamente "Compra", "Venda" ou "Transferência Cold Wallet".
+- "btc": quantidade de Bitcoin (número decimal, ex: 0.0085).
+- "totalBrl": valor total da operação em Reais (número decimal, ex: 3500.00). Se houver comissão/taxa discriminada, informe o valor líquido ou total conforme o recibo.
+- "feeBrl": valor da taxa ou comissão em Reais (número decimal, 0 se não houver).
+- "notes": nome da corretora e resumo curto (ex: "Coinbase - Compra BTC").`;
 
       const parts = [{ text: prompt }];
       if (mode === 'text') {
@@ -317,17 +317,42 @@ Retorne APENAS um JSON válido no formato de array de objetos, sem markdown, ond
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts }],
-            generationConfig: { responseMimeType: 'application/json' },
+            generationConfig: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: 'ARRAY',
+                items: {
+                  type: 'OBJECT',
+                  properties: {
+                    date: { type: 'STRING' },
+                    type: { type: 'STRING' },
+                    btc: { type: 'NUMBER' },
+                    totalBrl: { type: 'NUMBER' },
+                    feeBrl: { type: 'NUMBER' },
+                    notes: { type: 'STRING' },
+                  },
+                  required: ['date', 'type', 'btc', 'totalBrl'],
+                },
+              },
+            },
           }),
         }
       );
 
       const data = await res.json();
+
+      if (!res.ok || data.error) {
+        throw new Error(data?.error?.message || `Erro HTTP ${res.status}`);
+      }
+
       const textOut = data?.candidates?.[0]?.content?.parts?.[0]?.text || '[]';
-      const parsed = JSON.parse(textOut);
-      if (Array.isArray(parsed) && parsed.length > 0) {
+      const cleaned = textOut.replace(/```json|```/g, '').trim();
+      const parsed = JSON.parse(cleaned);
+      const list = Array.isArray(parsed) ? parsed : (parsed.operations || parsed.operacoes || [parsed]);
+
+      if (Array.isArray(list) && list.length > 0 && list[0].btc) {
         setPendingQueue(
-          parsed.map((item, idx) => ({
+          list.map((item, idx) => ({
             id: Date.now() + idx,
             date: item.date || '2026-12-03',
             origin: mode === 'image' ? 'Print / Nota IA' : 'Texto / Extrato IA',
@@ -339,10 +364,10 @@ Retorne APENAS um JSON válido no formato de array de objetos, sem markdown, ond
           }))
         );
       } else {
-        setAiError('Nenhuma operação de Bitcoin foi identificada.');
+        setAiError(`Nenhuma operação válida retornada. Resposta bruta: ${textOut.slice(0, 120)}`);
       }
     } catch (err) {
-      setAiError('Erro ao processar com Gemini API: ' + (err.message || 'Falha na requisição'));
+      setAiError('Falha na API Gemini: ' + (err.message || 'Erro desconhecido'));
     } finally {
       setAiLoading(false);
     }
